@@ -9,6 +9,7 @@ import grok from './icons/grok.png';
 import deepseek from './icons/deepseek.png';
 // Official badge: https://pi.dev/favicon.svg (https://pi.dev/press-kit).
 import pi from './icons/pi.svg';
+import antigravity from './icons/antigravity.svg';
 
 const SOURCE_ICON = {
   'Claude Code': claude,
@@ -19,6 +20,7 @@ const SOURCE_ICON = {
   'OpenClaw': openclaw,
   'Grok CLI': grok,
   'DeepSeek Harness': deepseek,
+  'Antigravity': antigravity,
   'Pi Agent': pi
 };
 
