@@ -21,6 +21,7 @@ const COLLECTORS = [
   { module: './collectors/openclaw.mjs', label: 'OpenClaw' },
   { module: './collectors/grok.mjs', label: 'Grok CLI' },
   { module: './collectors/dsh.mjs', label: 'DeepSeek Harness' },
+  { module: './collectors/antigravity.mjs', label: 'Antigravity' },
   { module: './collectors/pi.mjs', label: 'Pi Agent' }
 ];
 
@@ -254,6 +255,7 @@ function sourceLabel(client) {
     hermes: 'Hermes Agent',
     grok: 'Grok CLI',
     dsh: 'DeepSeek Harness',
+    antigravity: 'Antigravity',
     pi: 'Pi Agent'
   };
   return labels[client] || client || 'unknown';

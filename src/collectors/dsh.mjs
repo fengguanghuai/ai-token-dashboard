@@ -74,17 +74,32 @@ async function safeReaddir(dir) {
   }
 }
 
-/** Recursively collect all .jsonl.zstd file paths under a directory. */
+export function sessionGeneration(name) {
+  const match = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd)?$/.exec(name);
+  if (!match) return null;
+  return match[1] ? Number(match[1]) : 0;
+}
+
+export function isSessionFilename(name) {
+  return sessionGeneration(name) !== null;
+}
+
+/** Recursively collect the newest-generation session log per directory. */
 async function collectZstdFiles(dir) {
   const results = [];
+  let newest = null;
   for (const entry of await safeReaddir(dir)) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       results.push(...await collectZstdFiles(full));
-    } else if (entry.isFile() && (entry.name.endsWith('.jsonl.zstd') || entry.name === 'session.jsonl')) {
-      results.push(full);
+    } else if (entry.isFile()) {
+      const generation = sessionGeneration(entry.name);
+      if (generation !== null && (!newest || generation > newest.generation)) {
+        newest = { generation, full };
+      }
     }
   }
+  if (newest) results.push(newest.full);
   return results;
 }
 
