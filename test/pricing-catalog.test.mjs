@@ -8,7 +8,7 @@ const litellm = catalog('litellm');
 const openrouter = catalog('openrouter');
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} != ${expected}`);
 
-// Official USD / million tokens, checked 2026-11-06. See docs/pricing-verification.md.
+// Official USD / million tokens, checked 2026-11-06 and refreshed 2026-12-05. See docs/pricing-verification.md.
 test('Mistral Large 4 aliases and fallback use official USD rates', () => {
   for (const model of ['mistral-large-4', 'mistral-large-4-0', 'mistral/mistral-large-4-0', 'mistralai/mistral-large-4-0']) {
     // Only the primary catalog has the undated mistral-large-4 alias.
@@ -24,7 +24,7 @@ test('OpenAI standard fallback prices are not batch prices', () => {
   const rows = [
     ['gpt-6-astra', 10, 50, 1, 12.5], ['gpt-6.1-sol', 2, 10, 0.1, 2.5],
     ['gpt-6-sol', 2, 10, 0.2, 2.5], ['gpt-6-luna', 0.1, 0.5, 0.01, 0.125],
-    ['gpt-5.6-sol', 4, 20, 0.4, 5], ['gpt-5.6-terra', 2, 12, 0.2, 2.5],
+    ['gpt-5.6-sol', 5, 30, 0.5, 6.25], ['gpt-5.6-terra', 2, 12, 0.2, 2.5],
     ['gpt-5.6-luna', 0.2, 1.2, 0.02, 0.25], ['gpt-5.5', 5, 30, 0.5],
     ['gpt-5.5-pro', 30, 180], ['gpt-5.4', 2.5, 15, 0.25], ['gpt-5.4-pro', 30, 180],
     ['gpt-5.4-mini', 0.75, 4.5, 0.075], ['gpt-5.4-nano', 0.2, 1.25, 0.02],

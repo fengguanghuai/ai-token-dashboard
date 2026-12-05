@@ -1,11 +1,11 @@
 # API pricing verification — 2026-11-06
 
-This is a **targeted official-source correction** (originally verified on 2026-11-06 and re-applied on top of `main`'s 2026-11-26 catalog refresh of 7,993 LiteLLM and 379 OpenRouter entries), not certification of every entry in the bundled catalogs. No model IDs were added or removed. Prices below are USD per **1,000,000 tokens**; the JSON stores USD per token (divide by 1,000,000). Subscription allowances, taxes, regional uplifts and negotiated discounts are not API list prices.
+This is a **targeted official-source correction** (originally verified on 2026-11-06 and refreshed on **2026-12-05** to 8,142 LiteLLM and 387 OpenRouter entries), not certification of every entry in the bundled catalogs. Prices below are USD per **1,000,000 tokens**; the JSON stores USD per token (divide by 1,000,000). Subscription allowances, taxes, regional uplifts and negotiated discounts are not API list prices.
 
 ## Verified changes
 
 - [Mistral Large 4 model card](https://docs.mistral.ai/models/mistral-large-4-0), public preview v26.10, 1M context: input **0.68 → 0.70**, output **2.09 → 2.10**, cached input **0.068 → 0.070**. These rates were subsequently incorporated into `main`'s 2026-11-26 upstream catalog refresh for `mistral/mistral-large-4`, `mistral/mistral-large-4-0`, and `mistralai/mistral-large-4-0`, and remain verified by the regression test. The source does not specify a cache-write rate; the existing absent/null value is retained, not claimed to be a verified free write.
-- [OpenAI pricing](https://developers.openai.com/api/docs/pricing) ([complete Markdown tables](https://developers.openai.com/api/docs/pricing.md)): 17 existing standard OpenAI fallback entries contained half-price rates on the original 2026-10-19 snapshot; after `main`'s 2026-11-26 refresh updated `gpt-5.4-pro` and `gpt-5.5-pro` base rates, 15 standard entries still held half-price rates and all applicable entries lacked `>272k` tiers. Corrected them to the supplier's **Standard** rates below, consistent with the primary catalog. Explicit `:batch` entries remain unchanged. The fallback is used for supplier cost estimation; this is not a claim about every OpenRouter routing offer.
+- [OpenAI pricing](https://developers.openai.com/api/docs/pricing) ([complete Markdown tables](https://developers.openai.com/api/docs/pricing.md)): OpenRouter's endpoints API lists half-price `flex` endpoints (`service_tier: "flex"`) ahead of Standard (`service_tier: null`), which previously caused `npm run pricing:update` to record half-price fallback rates and drop `>272k` overrides. `fetchOpenRouterAuthorPricing` now prefers standard (`!service_tier`) author endpoints and preserves `min_prompt_tokens: 272000` overrides directly during refresh. Explicit `:batch` entries remain unchanged. On the 2026-12-05 refresh, `gpt-5.6-sol` Standard pricing also updated from `4 / 20 / 0.4 / 5` to **`5 / 30 / 0.5 / 6.25`** (verified against OpenAI's official pricing table). The fallback is used for supplier cost estimation; this is not a claim about every OpenRouter routing offer.
 
 | Existing OpenAI fallback model | Input | Output | Cache read | Cache write (30m) |
 | --- | ---: | ---: | ---: | ---: |
@@ -13,7 +13,7 @@ This is a **targeted official-source correction** (originally verified on 2026-1
 | gpt-6.1-sol | 2 | 10 | 0.1 | 2.5 |
 | gpt-6-sol | 2 | 10 | 0.2 | 2.5 |
 | gpt-6-luna | 0.1 | 0.5 | 0.01 | 0.125 |
-| gpt-5.6-sol | 4 | 20 | 0.4 | 5 |
+| gpt-5.6-sol | 5 | 30 | 0.5 | 6.25 |
 | gpt-5.6-terra | 2 | 12 | 0.2 | 2.5 |
 | gpt-5.6-luna | 0.2 | 1.2 | 0.02 | 0.25 |
 | gpt-5.5 | 5 | 30 | 0.5 | — |
@@ -45,7 +45,7 @@ All access attempts below were made on **2026-11-06**. Unconfirmed entries retai
 | [Moonshot](https://platform.moonshot.ai/docs/pricing/chat) | HTTP 403 for HTML, Markdown and overview alternative. Retained all prices. |
 | [Cursor](https://cursor.com/docs/models-and-pricing) | Current page does not establish the old Composer 1/1.5/2 and GPT-5.3/Spark fallback prices. Retained overrides; GPT-5.3-Codex itself is confirmed by OpenAI at 1.75/14/0.175. Did not equate newer Composer versions or plan credits to these older models. |
 
-All other catalog entries, including third-party hosting, retired models, media/tool charges and unverified batch variants, are unchanged and **not newly verified**. The broad catalog is upstream-derived, not an official-source audit. `fetchedAt` remains `main`'s snapshot retrieval time (2026-11-26); advancing it would falsely imply a new full refresh. This document dates the targeted corrections. A future explicit `pricing:update` can overwrite them with upstream data and should be rechecked.
+All other catalog entries, including third-party hosting, retired models, media/tool charges and unverified batch variants, are upstream-derived and **not individually audited**. `fetchedAt` reflects the **2026-12-05** `npm run pricing:update` snapshot retrieval time. Because `fetchOpenRouterAuthorPricing` now selects standard (`!service_tier`) author endpoints and retains `272k` overrides, subsequent `pricing:update` runs preserve OpenAI Standard fallback rates automatically.
 
 ## Calculation contract and limitations
 
