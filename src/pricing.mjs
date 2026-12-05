@@ -36,7 +36,8 @@ const EXCLUDED_PREFIXES = ['github_copilot/'];
 /**
  * Hardcoded Cursor overrides for models not yet in LiteLLM upstream.
  * All prices are per-token (i.e. $/1M ÷ 1_000_000).
- * Verified against: cursor.com/en-US/docs/models and llm-stats.com
+ * Legacy estimates, not all reverified against current official API prices.
+ * See docs/pricing-verification.md for sources and retained/unconfirmed values.
  */
 const CURSOR_OVERRIDES = {
   // GPT-5.3 family: $1.75/$14.00 per 1M, cache read $0.175/1M
@@ -491,7 +492,9 @@ async function fetchOpenRouterAuthorPricing(modelId, fallback) {
     const endpoints = body?.data?.endpoints;
     if (!Array.isArray(endpoints)) return fallback;
 
-    const authorEndpoint = endpoints.find(ep => ep?.provider_name === authorName);
+    const authorEndpoint =
+      endpoints.find(ep => ep?.provider_name === authorName && !ep?.service_tier)
+      || endpoints.find(ep => ep?.provider_name === authorName);
     const pricing = authorEndpoint?.pricing;
     if (!pricing) return fallback;
 
@@ -499,12 +502,26 @@ async function fetchOpenRouterAuthorPricing(modelId, fallback) {
     const output = parseOpenRouterPrice(pricing.completion);
     if (input == null || output == null) return fallback;
 
-    return {
+    const rates = {
       input_cost_per_token: input,
       output_cost_per_token: output,
       cache_read_input_token_cost: parseOpenRouterPrice(pricing.input_cache_read),
       cache_creation_input_token_cost: parseOpenRouterPrice(pricing.input_cache_write)
     };
+    const over272k = Array.isArray(pricing.overrides)
+      ? pricing.overrides.find(o => Number(o?.min_prompt_tokens) === 272_000)
+      : null;
+    if (over272k) {
+      const in272 = parseOpenRouterPrice(over272k.prompt);
+      const out272 = parseOpenRouterPrice(over272k.completion);
+      const cr272 = parseOpenRouterPrice(over272k.input_cache_read);
+      const cw272 = parseOpenRouterPrice(over272k.input_cache_write);
+      if (in272 != null) rates.input_cost_per_token_above_272k_tokens = in272;
+      if (out272 != null) rates.output_cost_per_token_above_272k_tokens = out272;
+      if (cr272 != null) rates.cache_read_input_token_cost_above_272k_tokens = cr272;
+      if (cw272 != null) rates.cache_creation_input_token_cost_above_272k_tokens = cw272;
+    }
+    return rates;
   } catch {
     return fallback;
   }
