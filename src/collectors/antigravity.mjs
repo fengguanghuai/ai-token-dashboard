@@ -25,11 +25,81 @@ import { canonicalProvider, inferProviderFromModel, localDateFromTimestamp, norm
 
 export const CLIENT_KEY = 'antigravity';
 export const SOURCE_LABEL = 'Antigravity';
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const EVENT_HISTORY_DAYS = Number(process.env.TIME_USAGE_HISTORY_DAYS || Infinity);
 const EVENT_CUTOFF_MS = Date.now() - EVENT_HISTORY_DAYS * 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
+const EXCLUDED_BRIDGE_RE = /(?:^|[\\/])magpie-agy-bridge(?:[\\/]|$)/i;
+
+// Antigravity internal model IDs, orchestrator/worker routes, and placeholders
+// aligned with upstream tokscale v3 (pricing/aliases.rs).
+const ANTIGRAVITY_MODEL_ALIASES = {
+  'model_placeholder_m26': 'claude-opus-4-6',
+  'model_placeholder_m35': 'claude-sonnet-4-6',
+  'model_placeholder_m36': 'gemini-3.1-pro',
+  'model_placeholder_m37': 'gemini-3.1-pro',
+  'model_placeholder_m16': 'gemini-3.1-pro',
+  'model_placeholder_m18': 'gemini-3-flash-preview',
+  'model_placeholder_m84': 'gemini-3-flash-preview',
+  'model_placeholder_m47': 'gemini-3-flash-preview',
+  'model_placeholder_m132': 'gemini-3.5-flash-high',
+  'model_placeholder_m133': 'gemini-3.5-flash-high',
+  'model_placeholder_m187': 'gemini-3.5-flash-extra-low',
+  'model_placeholder_m20': 'gemini-3.5-flash-medium',
+  'gemini-pro-default': 'gemini-3.1-pro',
+  'gemini-pro-agent': 'gemini-3.1-pro',
+  'gemini-3-flash-agent': 'gemini-3.5-flash-high',
+  'gemini-3-flash-b': 'gemini-3.5-flash-high',
+  'gemini-3.5-flash-low': 'gemini-3.5-flash-medium',
+  'gemini-flash-worker-agy': 'gemini-4-hydrogen',
+  'gemini-pro-orchestrator-neon': 'gemini-4-neon',
+  'gemini-pro-orchestrator-g1-pro': 'gemini-4-argon',
+  'gemini-pro-orchestrator-argon': 'gemini-4-argon',
+  'gemini-pro-orchestrator': 'gemini-4-carbon',
+  'model_placeholder_m669': 'gemini-4-hydrogen',
+  'model_placeholder_m537': 'gemini-4-neon',
+  'model_placeholder_m668': 'gemini-4-argon',
+  'model_placeholder_m681': 'gemini-4-argon',
+  'model_placeholder_m667': 'gemini-4-carbon',
+  'model_placeholder_m532': 'gemini-4-neon',
+  'model_placeholder_m533': 'gemini-4-neon',
+  'model_placeholder_m534': 'gemini-4-neon',
+  'model_placeholder_m535': 'gemini-4-neon',
+  'model_placeholder_m525': 'gemini-4-hydrogen',
+  'model_placeholder_m526': 'gemini-4-hydrogen',
+  'model_placeholder_m527': 'gemini-4-hydrogen',
+  'model_placeholder_m528': 'gemini-4-hydrogen',
+  'model_placeholder_m427': 'gemini-4-carbon',
+  'model_placeholder_m437': 'gemini-4-carbon',
+  'model_placeholder_m438': 'gemini-4-carbon',
+  'model_placeholder_m417': 'gemini-4-argon',
+  'model_placeholder_m418': 'gemini-4-argon',
+  'model_placeholder_m419': 'gemini-4-argon',
+  'model_openai_gpt_oss_120b_medium': 'gpt-oss-120b-medium',
+  'claude-opus-4-6-thinking': 'claude-opus-4-6'
+};
+
+const DISPLAY_LABEL_TO_MODEL_ID = {
+  'Gemini 3.5 Flash (Low)': 'gemini-3.5-flash-extra-low',
+  'Gemini 3.5 Flash (Medium)': 'gemini-3.5-flash-medium',
+  'Gemini 3.5 Flash (High)': 'gemini-3.5-flash-high'
+};
+
+export function resolveAntigravityModelAlias(raw) {
+  if (!raw) return raw;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return trimmed;
+  return ANTIGRAVITY_MODEL_ALIASES[trimmed.toLowerCase()] || trimmed;
+}
+
+function isRoutingLabel(model) {
+  return typeof model === 'string' && model.trim().toLowerCase() === 'gemini-default';
+}
+
+function isExcludedBridgePath(filePath) {
+  return typeof filePath === 'string' && EXCLUDED_BRIDGE_RE.test(filePath);
+}
 
 const DEFAULT_ROOTS = [
   '.gemini/antigravity',
@@ -50,22 +120,26 @@ function resolveConversationDir(dir) {
 }
 
 export function getConversationDirs() {
+  let dirs;
   if (process.env.ANTIGRAVITY_DATA_DIR) {
-    return envPathList(process.env.ANTIGRAVITY_DATA_DIR, []).map(resolveConversationDir);
+    dirs = envPathList(process.env.ANTIGRAVITY_DATA_DIR, []).map(resolveConversationDir);
+  } else {
+    const configured = configuredPaths('antigravity', 'roots', []);
+    if (configured.length > 0) {
+      dirs = configured.map(resolveConversationDir);
+    } else {
+      const home = homedir();
+      dirs = [...new Set(DEFAULT_ROOTS.map((rel) => join(home, rel, 'conversations')))];
+    }
   }
-  const configured = configuredPaths('antigravity', 'roots', []);
-  if (configured.length > 0) {
-    return configured.map(resolveConversationDir);
-  }
-  const home = homedir();
-  return [...new Set(DEFAULT_ROOTS.map((rel) => join(home, rel, 'conversations')))];
+  return dirs.filter((dir) => !isExcludedBridgePath(dir));
 }
 
 function collectDbFiles(dirs) {
   const seen = new Set();
   const files = [];
   for (const dir of dirs) {
-    if (!existsSync(dir)) continue;
+    if (isExcludedBridgePath(dir) || !existsSync(dir)) continue;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -75,12 +149,14 @@ function collectDbFiles(dirs) {
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.db')) continue;
       const full = join(dir, entry.name);
+      if (isExcludedBridgePath(full)) continue;
       let canonical = full;
       try {
         canonical = realpathSync(full);
       } catch {
         // Keep full path if realpath fails
       }
+      if (isExcludedBridgePath(canonical)) continue;
       if (seen.has(canonical)) continue;
       seen.add(canonical);
       files.push(full);
@@ -168,7 +244,7 @@ function scalarToEpochMs(raw) {
 }
 
 function decodeGenTimestamp(tsBuf, sessionCreatedAt, nowMs) {
-  if (!tsBuf) return sessionCreatedAt;
+  if (!tsBuf) return null;
   const fields = parseProtoFields(tsBuf);
   const ts4 = findField(fields, 4, 2);
   if (ts4) {
@@ -189,7 +265,97 @@ function decodeGenTimestamp(tsBuf, sessionCreatedAt, nowMs) {
     const nested = decodeTimestampMsg(ts10.value);
     if (nested !== null && nested >= minMs && nested <= maxMs) return nested;
   }
-  return sessionCreatedAt;
+  return null;
+}
+
+/**
+ * Read per-turn timestamps from the `steps` table (step_type = 15: PLANNER_RESPONSE).
+ * In modern agy (1.1.18+), chatModel.#9 holds cache metadata rather than a turn timestamp;
+ * matching steps.metadata by responseId (#9.#11) or generation index (#20.#3) restores
+ * the true per-turn execution time for multi-day conversations.
+ */
+function readStepTimestamps(db) {
+  const byResponseId = new Map();
+  const byGenIdx = new Map();
+  const hasStepsTable = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'")
+    .get();
+  if (!hasStepsTable) return { byResponseId, byGenIdx };
+
+  let rows;
+  try {
+    rows = db
+      .prepare('SELECT metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL')
+      .all();
+  } catch {
+    return { byResponseId, byGenIdx };
+  }
+
+  for (const row of rows) {
+    if (!row?.metadata) continue;
+    const fields = parseProtoFields(Buffer.from(row.metadata));
+    const tsField = findField(fields, 1, 2);
+    if (!tsField) continue;
+    const tsMs = decodeTimestampMsg(tsField.value);
+    if (tsMs === null || tsMs <= 0) continue;
+
+    const meta9 = findField(fields, 9, 2);
+    if (meta9) {
+      const respId = findField(parseProtoFields(meta9.value), 11, 2)?.value?.toString('utf8')?.trim();
+      if (respId) byResponseId.set(respId, tsMs);
+    }
+
+    const meta20 = findField(fields, 20, 2);
+    if (meta20) {
+      const genIdx = findField(parseProtoFields(meta20.value), 3, 0)?.value;
+      if (genIdx !== undefined) {
+        const idxNum = Number(genIdx);
+        if (Number.isSafeInteger(idxNum) && idxNum >= 0) {
+          byGenIdx.set(idxNum, tsMs);
+        }
+      }
+    }
+  }
+
+  return { byResponseId, byGenIdx };
+}
+
+function buildSessionModels(parsedRows) {
+  const byDisplayRaw = new Map();
+  const distinct = new Set();
+  const unresolvedLabels = [];
+
+  for (const row of parsedRows) {
+    const label = row.label;
+    const model = row.responseModel;
+    if (!model || isRoutingLabel(model)) {
+      if (label) unresolvedLabels.push(label);
+      continue;
+    }
+
+    const canon = resolveAntigravityModelAlias(model);
+    distinct.add(canon);
+
+    if (label) {
+      if (!byDisplayRaw.has(label)) {
+        byDisplayRaw.set(label, model);
+      } else {
+        const existing = byDisplayRaw.get(label);
+        if (existing !== null && resolveAntigravityModelAlias(existing) !== canon) {
+          byDisplayRaw.set(label, null);
+        }
+      }
+    }
+  }
+
+  const byDisplay = new Map();
+  for (const [label, model] of byDisplayRaw.entries()) {
+    if (model !== null) byDisplay.set(label, model);
+  }
+
+  const everyLabelIdentified = unresolvedLabels.every((label) => byDisplay.has(label));
+  const soleModel = distinct.size === 1 && everyLabelIdentified ? [...distinct][0] : null;
+  return { byDisplay, soleModel };
 }
 
 function normalizeWorkspace(raw) {
@@ -243,7 +409,7 @@ export function parseAntigravityDb(filePath) {
 
   let db;
   try {
-    db = new DatabaseSync(filePath, { readOnly: true });
+    db = new DatabaseSync(filePath, { readOnly: true, timeout: 5000 });
     const hasGenTable = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'")
       .get();
@@ -271,13 +437,12 @@ export function parseAntigravityDb(filePath) {
       }
     }
 
+    const stepTimestamps = readStepTimestamps(db);
     const fallbackTime = sessionCreatedAt || mtimeMs;
     const nowMs = Date.now();
     const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').all();
 
     const parsedRows = [];
-    const labelToModel = new Map();
-    let lastModel = null;
 
     for (const row of rows) {
       if (!row?.data) continue;
@@ -304,10 +469,11 @@ export function parseAntigravityDb(filePath) {
       const output = responseOutput > 0 ? responseOutput : Math.max(0, totalOutput - reasoning);
       if (input + output + cacheRead + cacheWrite + reasoning === 0) continue;
 
-      if (responseModel) {
-        lastModel = responseModel;
-        if (label) labelToModel.set(label, responseModel);
-      }
+      const time =
+        decodeGenTimestamp(tsField?.value, sessionCreatedAt, nowMs) ||
+        (responseId && stepTimestamps.byResponseId.get(responseId)) ||
+        stepTimestamps.byGenIdx.get(row.idx) ||
+        fallbackTime;
 
       parsedRows.push({
         idx: row.idx,
@@ -315,19 +481,25 @@ export function parseAntigravityDb(filePath) {
         workspace,
         responseModel,
         label,
-        time: decodeGenTimestamp(tsField?.value, sessionCreatedAt, nowMs) || fallbackTime,
+        time,
         responseId,
         tokens: { input, output, cacheRead, cacheWrite, reasoning }
       });
     }
 
+    const sessionModels = buildSessionModels(parsedRows);
+
     return parsedRows.map((item) => {
-      const model =
+      const recovered = item.label
+        ? sessionModels.byDisplay.get(item.label) || null
+        : sessionModels.soleModel;
+      const modelRaw =
+        (item.responseModel && !isRoutingLabel(item.responseModel) ? item.responseModel : null) ||
+        recovered ||
+        (item.label && DISPLAY_LABEL_TO_MODEL_ID[item.label]) ||
         item.responseModel ||
-        (item.label && labelToModel.get(item.label)) ||
-        lastModel ||
-        item.label ||
         'unknown';
+      const model = resolveAntigravityModelAlias(modelRaw);
       return {
         idx: item.idx,
         sessionId: item.sessionId,
@@ -361,7 +533,13 @@ export async function collect(pricingData = null) {
   const seenKeys = new Set();
 
   for (const filePath of filePaths) {
-    const records = await cachedParse(CLIENT_KEY, CACHE_VERSION, filePath, parseAntigravityDb);
+    const records = await cachedParse(
+      CLIENT_KEY,
+      CACHE_VERSION,
+      filePath,
+      parseAntigravityDb,
+      [`${filePath}-wal`, `${filePath}-shm`]
+    );
     for (const { idx, sessionId, workspace, model, time, responseId, tokens } of records) {
       const resolvedModel = normalizeModelForGrouping(model || 'unknown');
       const eventKey = responseId ? `resp:${responseId}` : `${sessionId}:${idx}`;
