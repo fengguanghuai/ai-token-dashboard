@@ -75,9 +75,10 @@ export async function cachedParse(namespace, version, filePath, parseFile, depen
   if (DISABLED) return parseFile(filePath);
 
   const store = await getStore(namespace, version);
+  const deps = Array.isArray(dependencies) ? dependencies : [];
   const primary = await fingerprint(filePath);
-  const fp = primary && (dependencies.length
-    ? JSON.stringify([primary, ...await Promise.all(dependencies.map(fingerprint))])
+  const fp = primary && (deps.length
+    ? JSON.stringify([primary, ...await Promise.all(deps.map(fingerprint))])
     : primary);
 
   if (fp) {

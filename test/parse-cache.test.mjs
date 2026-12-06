@@ -127,3 +127,61 @@ test('an invalid checkpoint bypasses an unchanged fingerprint cache hit', async 
     assert.equal((await cachedParse('validate', 1, file, parse, [], options)).calls, 2);
   } finally { cleanup(); }
 });
+
+test('optional dependencies (e.g. SQLite -wal/-shm) stay cached when absent and invalidate on create/modify/delete', async () => {
+  const { file, cleanup } = tmpFile('db-bytes');
+  const wal = `${file}-wal`;
+  const shm = `${file}-shm`;
+  const deps = [wal, shm];
+  let calls = 0;
+  const parse = async () => { calls += 1; return [{ calls }]; };
+  try {
+    // 1. Both deps absent → initial parse, then stable hit
+    const r1 = await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 1);
+    assert.deepEqual(r1, [{ calls: 1 }]);
+    await flushCache('wal-deps');
+
+    const r2 = await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 1, 'continuously absent optional deps must hit cache');
+    assert.deepEqual(r2, [{ calls: 1 }]);
+    await flushCache('wal-deps');
+
+    // 2. -wal created → must invalidate
+    writeFileSync(wal, 'frame-1');
+    const r3 = await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 2, 'creating -wal must invalidate cache');
+    assert.deepEqual(r3, [{ calls: 2 }]);
+    await flushCache('wal-deps');
+
+    // 3. -wal unchanged → hit
+    await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 2, 'unchanged -wal must hit cache');
+    await flushCache('wal-deps');
+
+    // 4. -wal modified → must invalidate
+    writeFileSync(wal, 'frame-1-and-frame-2');
+    await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 3, 'modifying -wal must invalidate cache');
+    await flushCache('wal-deps');
+
+    // 5. -shm created → must invalidate
+    writeFileSync(shm, 'shm-1');
+    await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 4, 'creating -shm must invalidate cache');
+    await flushCache('wal-deps');
+
+    // 6. -wal and -shm removed (checkpoint) → must invalidate
+    rmSync(wal);
+    rmSync(shm);
+    await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 5, 'removing -wal/-shm after checkpoint must invalidate cache');
+    await flushCache('wal-deps');
+
+    // 7. Remain absent → stable hit again
+    await cachedParse('wal-deps', 1, file, parse, deps);
+    assert.equal(calls, 5, 'absent deps after checkpoint must hit cache stably');
+  } finally {
+    cleanup();
+  }
+});

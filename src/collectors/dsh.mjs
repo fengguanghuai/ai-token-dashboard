@@ -35,9 +35,14 @@ import { cachedParse, flushCache } from './parse-cache.mjs';
 
 export const CLIENT_KEY = 'dsh';
 export const SOURCE_LABEL = 'DeepSeek Harness';
-const CACHE_VERSION = 2;   // bump when parseSessionFile behavior or output changes
+const CACHE_VERSION = 3;   // bump when parseSessionFile behavior or output changes
 const EVENT_HISTORY_DAYS = Number(process.env.TIME_USAGE_HISTORY_DAYS || Infinity);
 const EVENT_CUTOFF_MS = Date.now() - EVENT_HISTORY_DAYS * 24 * 60 * 60 * 1000;
+const EXCLUDED_BRIDGE_RE = /(?:^|[\\/])magpie-agy-bridge(?:[\\/]|$)/i;
+
+function isExcludedBridgePath(filePath) {
+  return typeof filePath === 'string' && EXCLUDED_BRIDGE_RE.test(filePath);
+}
 
 const ZSTD_MAGIC = Buffer.from([0x28, 0xB5, 0x2F, 0xFD]);
 
@@ -59,7 +64,8 @@ function warnZstdUnavailable(label) {
 
 export function getSessionRoots() {
   return envPathList(process.env.DSH_SESSIONS || (process.env.DSH_HOME && join(process.env.DSH_HOME, 'sessions')),
-    configuredPaths('dsh', 'roots', [`${homedir()}/.dsh/sessions`]));
+    configuredPaths('dsh', 'roots', [`${homedir()}/.dsh/sessions`]))
+    .filter((root) => !isExcludedBridgePath(root));
 }
 
 // ---------------------------------------------------------------------------
@@ -86,10 +92,12 @@ export function isSessionFilename(name) {
 
 /** Recursively collect the newest-generation session log per directory. */
 async function collectZstdFiles(dir) {
+  if (isExcludedBridgePath(dir)) return [];
   const results = [];
   let newest = null;
   for (const entry of await safeReaddir(dir)) {
     const full = join(dir, entry.name);
+    if (isExcludedBridgePath(full)) continue;
     if (entry.isDirectory()) {
       results.push(...await collectZstdFiles(full));
     } else if (entry.isFile()) {
@@ -179,6 +187,50 @@ function workspaceLabel(raw) {
   return normalized.split('/').filter(Boolean).pop() || raw;
 }
 
+function lastAssistantStreamUsage(stream) {
+  if (!Array.isArray(stream)) return null;
+  for (let i = stream.length - 1; i >= 0; i -= 1) {
+    const item = stream[i];
+    if (item?.type === 'chunk' && item?.chunk?.type === 'usage' && item?.chunk?.usage) {
+      return item.chunk.usage;
+    }
+  }
+  return null;
+}
+
+function usageForEvent(data, eventType) {
+  if (eventType === 'assistant/message') {
+    return data.usage || lastAssistantStreamUsage(data.stream);
+  }
+  if (eventType === 'assistant/attempt') {
+    return data.usage || lastAssistantStreamUsage(data.stream);
+  }
+  if (eventType === 'compaction/summary') {
+    return data.usage || null;
+  }
+  return null;
+}
+
+function tokensFromUsage(u) {
+  const input = pos(u.inputTokens);
+  const cacheRead = pos(u.cacheReadTokens);
+  const cacheWrite = pos(u.cacheWriteTokens);
+  const reasoning = pos(u.reasoningTokens);
+  let rawOutput = 0;
+  if (u.outputTokens != null) {
+    rawOutput = pos(u.outputTokens);
+  } else if (u.inputTokens != null && u.totalTokens != null) {
+    rawOutput = Math.max(0, pos(u.totalTokens) - input - cacheRead - cacheWrite);
+  }
+  return {
+    input,
+    output: Math.max(0, rawOutput - reasoning),
+    cacheRead,
+    cacheWrite,
+    reasoning
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Session parser
 // ---------------------------------------------------------------------------
@@ -200,7 +252,10 @@ export async function parseSessionFile(filePath, fallbackSessionId) {
   let workspace = null;
   let sessionId = fallbackSessionId || null;
   let seedLength = 0;
+  let awaitingSeedEnd = false;
   let pending = [];
+  let lastSettlement = null;
+  const retryCounts = new Map();
 
   const records = [];
 
@@ -216,6 +271,18 @@ export async function parseSessionFile(filePath, fallbackSessionId) {
       sessionId = event.id || sessionId;
       workspace = event.cwd || workspace;
       seedLength = pos(event.seedLength);
+      awaitingSeedEnd = Boolean(event.isSeeded);
+      continue;
+    }
+
+    if (event.type === 'session/end-seed') {
+      if (event.data?.inherited) {
+        records.length = 0;
+        pending = [];
+        lastSettlement = null;
+        retryCounts.clear();
+        awaitingSeedEnd = false;
+      }
       continue;
     }
 
@@ -227,6 +294,25 @@ export async function parseSessionFile(filePath, fallbackSessionId) {
       continue;
     }
 
+    if (event.type === 'request/context') {
+      if (event.data?.model) currentModel = event.data.model;
+      if (event.data?.provider) currentProvider = event.data.provider;
+      continue;
+    }
+
+    if (event.type === 'llm/retry-started') {
+      const retryTurn = event.data?.turn;
+      const retryStep = event.data?.step;
+      if (Number.isInteger(retryTurn) && Number.isInteger(retryStep)) {
+        const slotKey = `${retryTurn}:${retryStep}`;
+        retryCounts.set(slotKey, (retryCounts.get(slotKey) || 0) + 1);
+      }
+      if (lastSettlement && lastSettlement.turn === retryTurn && lastSettlement.step === retryStep) {
+        lastSettlement = null;
+      }
+      continue;
+    }
+
     if (Number.isFinite(event.seq) && event.seq < seedLength) continue;
     const time = typeof event.time === 'number'
       ? (event.time < 1e12 ? event.time * 1000 : event.time)
@@ -234,14 +320,24 @@ export async function parseSessionFile(filePath, fallbackSessionId) {
     const validTime = Number.isFinite(time) && time > 0 && time <= 8.64e15;
     const turn = event.data?.turn;
     const step = event.data?.step;
-    const stepKey = Number.isInteger(turn) && Number.isInteger(step)
-      ? `${sessionId || fallbackSessionId}:turn:${turn}:step:${step}` : null;
+    const hasSlot = Number.isInteger(turn) && Number.isInteger(step);
+    const retrySuffix = hasSlot && (retryCounts.get(`${turn}:${step}`) || 0) > 0
+      ? `:retry:${retryCounts.get(`${turn}:${step}`)}`
+      : '';
+    const stepKey = hasSlot
+      ? `${sessionId || fallbackSessionId}:turn:${turn}:step:${step}${retrySuffix}` : null;
 
-    if (event.type === 'assistant/message' || event.type === 'compaction/summary') {
+    if (event.type === 'assistant/message' || event.type === 'assistant/attempt' || event.type === 'compaction/summary') {
       const data = event.data || {};
-      if (!data.usage || !validTime) continue;
+      const u = usageForEvent(data, event.type);
+      if (!u || !validTime) continue;
+      const tokens = tokensFromUsage(u);
+      if (tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite + tokens.reasoning === 0) continue;
+
+      const isSummary = event.type === 'compaction/summary';
+      const isAttempt = event.type === 'assistant/attempt';
       const source = data.message?.source || {};
-      if (event.type === 'assistant/message') {
+      if (!isSummary) {
         // Final usage replaces the streamed usage of the same call.
         for (const item of pending) {
           if (data.turn == null || data.step == null ||
@@ -249,17 +345,37 @@ export async function parseSessionFile(filePath, fallbackSessionId) {
         }
         pending = pending.filter(item => records[item.index] !== null);
       }
-      const u = data.usage;
-      const identity = data.message?.id ? `message:${data.message.id}`
-        : data.compactionId ? `compaction:${data.compactionId}` : null;
-      records.push({
-        seq: event.seq ?? `line:${lineIndex}`, time, sessionId, workspace, identity,
+      let identity = null;
+      if (isAttempt) {
+        const attemptId = data.attemptId || data.retryId;
+        identity = attemptId
+          ? `attempt:${attemptId}`
+          : `attempt:${sessionId || fallbackSessionId}:seq:${event.seq ?? lineIndex}`;
+      } else if (data.message?.id) {
+        identity = `message:${data.message.id}`;
+      } else if (data.compactionId) {
+        identity = `compaction:${data.compactionId}`;
+      }
+
+      const record = {
+        seq: event.seq ?? `line:${lineIndex}`,
+        time,
+        sessionId,
+        workspace,
+        identity,
         stepKey: event.type === 'assistant/message' ? stepKey : null,
-        model: source.replayState?.response?.responseModel || source.model || currentModel,
-        provider: source.provider || currentProvider,
-        tokens: { input: pos(u.inputTokens), output: pos(u.outputTokens),
-          cacheRead: pos(u.cacheReadTokens), cacheWrite: pos(u.cacheWriteTokens), reasoning: 0 }
-      });
+        model: source.replayState?.response?.responseModel || source.model || (isSummary ? data.model : null) || currentModel,
+        provider: source.provider || (isSummary ? data.provider : null) || currentProvider,
+        tokens
+      };
+
+      if (!isSummary && hasSlot && lastSettlement && lastSettlement.turn === turn && lastSettlement.step === step) {
+        records[lastSettlement.index] = record;
+      } else {
+        const index = records.length;
+        records.push(record);
+        lastSettlement = !isSummary && hasSlot ? { turn, step, index } : null;
+      }
       continue;
     }
 
@@ -270,14 +386,8 @@ export async function parseSessionFile(filePath, fallbackSessionId) {
     if (chunk.type === 'usage') {
       if (!validTime) continue;
       const u = chunk.usage || {};
-      const tokens = {
-        input: pos(u.inputTokens),
-        output: pos(u.outputTokens),
-        cacheRead: pos(u.cacheReadTokens),
-        cacheWrite: pos(u.cacheWriteTokens),
-        reasoning: 0
-      };
-      if (tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite === 0) continue;
+      const tokens = tokensFromUsage(u);
+      if (tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite + tokens.reasoning === 0) continue;
 
       pending.push({ index: records.length, turn: event.data?.turn, step: event.data?.step });
       records.push({
@@ -306,6 +416,8 @@ export async function parseSessionFile(filePath, fallbackSessionId) {
       if (state.provider) currentProvider = state.provider;
     }
   }
+
+  if (awaitingSeedEnd) return [];
 
   return records.filter(record => record && Object.values(record.tokens).some(value => value > 0));
 }
